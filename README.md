@@ -154,7 +154,7 @@ With the reminder off, a session that ends without a handoff is still recorded i
 
 The shared memory costs tokens, so it is kept small:
 
-- **Always in context:** the memory protocol in `AGENTS.md`, about 2,600 characters (roughly 700
+- **Always in context:** the memory protocol in `AGENTS.md`, about 2,700 characters (roughly 700
   tokens). With Claude Code's own auto memory turned off, Claude no longer loads its `MEMORY.md`
   index, which is usually about the same size or larger.
 - **Once per session:** the session-start context, at most `context.maxChars` (8,000 characters

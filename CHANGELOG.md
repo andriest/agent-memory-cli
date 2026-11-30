@@ -8,6 +8,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Session hooks and `handoff` start fewer git processes: two instead of five to check a clean
+  working tree, which makes the stop hook faster.
+- Without an injected context or the CLI, the memory protocol asks agents to list the headings in
+  `decisions.md` and `learnings.md` and open only the relevant entries, instead of skimming both
+  files. Re-run `install` to update `AGENTS.md`/`CLAUDE.md`.
+
+## [0.6.2] - 2026-11-14
+
+### Changed
+
 - The session-start context no longer repeats a passing test run in Status when the latest
   handoff already records it. Failed runs still show their output.
 - The stop reminder asks for a handoff only once the user's request is finished. When the agent
@@ -165,7 +175,8 @@ First release.
   files on uninstall.
 - Verified with Claude Code 2.1.312 and Antigravity CLI 1.4.9.
 
-[Unreleased]: https://github.com/andriest/agent-memory-cli/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/andriest/agent-memory-cli/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/andriest/agent-memory-cli/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/andriest/agent-memory-cli/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/andriest/agent-memory-cli/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/andriest/agent-memory-cli/compare/v0.5.1...v0.5.2

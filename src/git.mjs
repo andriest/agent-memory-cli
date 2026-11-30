@@ -2,13 +2,13 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-function git(root, args, input) {
-  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 });
-  return r.status === 0 ? r.stdout : null;
+function runGit(root, args, input) {
+  return spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 });
 }
 
-export function isRepo(root) {
-  return git(root, ['rev-parse', '--is-inside-work-tree'])?.trim() === 'true';
+function git(root, args, input) {
+  const r = runGit(root, args, input);
+  return r.status === 0 ? r.stdout : null;
 }
 
 export function currentBranch(root) {
@@ -75,9 +75,11 @@ function porcelainPath(line) {
 
 // Branch and uncommitted changes, with sensitive paths hidden.
 export function gitState(root, memRel, excludePaths = []) {
-  if (!isRepo(root)) return null;
+  // `status` fails outside a work tree, so no separate repository check is needed.
+  const status = git(root, ['status', '--porcelain', ...scope(memRel)]);
+  if (status === null) return null;
   const branch = git(root, ['branch', '--show-current'])?.trim() || git(root, ['rev-parse', '--short', 'HEAD'])?.trim() || '';
-  const lines = (git(root, ['status', '--porcelain', ...scope(memRel)]) ?? '').split('\n').filter(Boolean);
+  const lines = status.split('\n').filter(Boolean);
   const keep = pathFilter(excludePaths);
   const changes = lines.filter((l) => keep(porcelainPath(l)));
   return { branch, changes, hidden: lines.length - changes.length };
@@ -85,19 +87,33 @@ export function gitState(root, memRel, excludePaths = []) {
 
 // A short hash of the working tree state (HEAD, staged, unstaged and untracked content,
 // excluding the memory folder). Equal fingerprints mean "nothing changed since then".
+// It runs in every stop hook and each git call is a new process, so calls are kept to a minimum.
 export function fingerprint(root, memRel) {
-  if (!isRepo(root)) return null;
+  // One call answers "is this a work tree?" and "what is HEAD?". Without a commit it fails,
+  // but still prints the first answer.
+  const rev = runGit(root, ['rev-parse', '--is-inside-work-tree', 'HEAD']);
+  const [inside, head] = (rev.stdout ?? '').split('\n');
+  if (inside !== 'true') return null;
   const hash = crypto.createHash('sha1');
-  hash.update(git(root, ['rev-parse', 'HEAD']) ?? 'no-head');
-  hash.update(git(root, ['status', '--porcelain', ...scope(memRel)]) ?? '');
-  hash.update(
-    git(root, ['diff', 'HEAD', ...scope(memRel)]) ??
-      `${git(root, ['diff', ...scope(memRel)]) ?? ''}${git(root, ['diff', '--cached', ...scope(memRel)]) ?? ''}`,
-  );
-  const untracked = (git(root, ['ls-files', '--others', '--exclude-standard', ...scope(memRel)]) ?? '')
-    .split('\n')
-    .filter(Boolean)
-    .slice(0, 500);
-  if (untracked.length) hash.update(git(root, ['hash-object', '--stdin-paths'], untracked.join('\n')) ?? '');
+  hash.update(rev.status === 0 ? `${head}\n` : 'no-head');
+  // `--untracked-files` overrides `status.showUntrackedFiles`, which could hide new files.
+  const status = git(root, ['status', '--porcelain', '--untracked-files=normal', ...scope(memRel)]);
+  hash.update(status ?? '');
+  // The status says which kinds of change exist, so commands that would print nothing are
+  // skipped. If it failed, run them all.
+  const lines = status?.split('\n').filter(Boolean);
+  if (!lines || lines.some((l) => !l.startsWith('??'))) {
+    hash.update(
+      git(root, ['diff', 'HEAD', ...scope(memRel)]) ??
+        `${git(root, ['diff', ...scope(memRel)]) ?? ''}${git(root, ['diff', '--cached', ...scope(memRel)]) ?? ''}`,
+    );
+  }
+  if (!lines || lines.some((l) => l.startsWith('??'))) {
+    const untracked = (git(root, ['ls-files', '--others', '--exclude-standard', ...scope(memRel)]) ?? '')
+      .split('\n')
+      .filter(Boolean)
+      .slice(0, 500);
+    if (untracked.length) hash.update(git(root, ['hash-object', '--stdin-paths'], untracked.join('\n')) ?? '');
+  }
   return hash.digest('hex').slice(0, 16);
 }

@@ -10,7 +10,7 @@ export function protocolBlock(d) {
 This repository keeps durable memory shared by every coding agent (Claude Code, Gemini Antigravity, …) in \`${d}/\` — plain Markdown committed to git. It is the source of truth for project context, past decisions, learnings and work in progress. Use the \`agent-memory\` CLI when it is installed; otherwise read and edit the files directly, following the format in \`${d}/README.md\`.
 
 **Start of session**
-- Unless the memory was already injected into your context by a hook, run \`agent-memory read\` (fallback: read the top entry of \`${d}/handoff.md\`, then \`${d}/project.md\`, and skim \`${d}/decisions.md\` and \`${d}/learnings.md\`).
+- Unless the memory was already injected into your context by a hook, run \`agent-memory read\` (fallback: read the top entry of \`${d}/handoff.md\`, then \`${d}/project.md\`; in \`${d}/decisions.md\` and \`${d}/learnings.md\`, list the \`## \` headings (for example \`grep -n '^## ' <file>\`) and open only the relevant entries instead of reading the whole file).
 - Continue from the latest handoff's "Next" items unless the user asks for something else.
 - Project instructions in \`CLAUDE.md\`, \`AGENTS.md\` and \`GEMINI.md\` apply to every agent, whichever tool they were written for. Read any of them that is not already in your context.
 
