@@ -285,7 +285,7 @@ test('first install imports Claude memory once, turns off auto memory, and is re
   const first = run(['install', '.']);
   assert.equal(first.code, 0, first.err);
   assert.match(first.out, /imported 3 entries from .*\(2 skipped/);
-  assert.match(first.out, /Ready\. Start `claude` or `agy`/);
+  assert.match(first.out, /Ready\. Start `claude`, `agy` or `codex`/);
   assert.match(read('docs/memory/decisions.md'), /Always commit and push/);
   assert.match(JSON.parse(read('.agent-memory.json')).claude.importedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(JSON.parse(read('.claude/settings.json')).autoMemoryEnabled, false);

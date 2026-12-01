@@ -28,9 +28,10 @@ function commitAll(dir) {
   spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x'], { cwd: dir });
 }
 
-function run(cwd, args, input) {
+function run(cwd, args, input, extraEnv = {}) {
   const env = { ...process.env };
-  for (const k of ['CLAUDECODE', 'AGENT_MEMORY_AGENT', 'AGENT_MEMORY_DIR', 'CLAUDE_PROJECT_DIR']) delete env[k];
+  for (const k of ['CLAUDECODE', 'AGENT_MEMORY_AGENT', 'AGENT_MEMORY_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_THREAD_ID', 'CODEX_SANDBOX']) delete env[k];
+  Object.assign(env, extraEnv);
   // Never read the developer's real Claude Code memory.
   env.CLAUDE_CONFIG_DIR = EMPTY_CLAUDE_CONFIG;
   const r = spawnSync(process.execPath, [BIN, ...args], { cwd, input, encoding: 'utf8', env });
@@ -52,7 +53,7 @@ test('install is one command, idempotent, and never overwrites memory', () => {
   }
   const config = readJson(dir, '.agent-memory.json');
   assert.equal(config.dir, 'docs/memory');
-  assert.deepEqual(config.agents, ['claude', 'antigravity']);
+  assert.deepEqual(config.agents, ['claude', 'antigravity', 'codex']);
   assert.match(read(dir, 'docs/memory/.gitignore'), /^\.state\.json$/m);
 
   write(dir, { 'docs/memory/project.md': '# Project\n\n## Overview\nMy app.\n' });
@@ -469,6 +470,155 @@ test('doctor reports every hook event', () => {
   assert.match(run(dir, ['doctor']).out, /✗ \.claude\/settings\.json Stop hook/);
 });
 
+// --- Codex ------------------------------------------------------------------------------
+
+const ourCodexHooks = (file) =>
+  Object.fromEntries(
+    Object.entries(file.hooks).map(([event, groups]) => [
+      event,
+      groups.flatMap((g) => g.hooks).filter((h) => h.command.includes('agent-memory hook codex')),
+    ]),
+  );
+
+test('codex: hooks and memories setting merge with the user files and uninstall restores them', () => {
+  const userHooks = {
+    hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: './lint.sh', timeout: 30 }] }],
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: './guard.sh' }] }],
+    },
+  };
+  const userConfig = 'model = "gpt-6"\n\n[features]\nhooks = true\n\n[mcp_servers.docs]\ncommand = "docs-mcp"\n';
+  const dir = tempRepo({ '.codex/hooks.json': userHooks, '.codex/config.toml': userConfig });
+  assert.equal(run(dir, ['install', '--agents', 'codex']).code, 0);
+  run(dir, ['install', '--agents', 'codex']);
+
+  const hooks = readJson(dir, '.codex/hooks.json');
+  assert.deepEqual(hooks.hooks.Stop[0], userHooks.hooks.Stop[0], 'user hook kept first');
+  assert.deepEqual(hooks.hooks.PreToolUse, userHooks.hooks.PreToolUse);
+  const ours = ourCodexHooks(hooks);
+  for (const event of ['SessionStart', 'Stop', 'SessionEnd']) assert.equal(ours[event].length, 1, `${event} installed once`);
+  assert.equal(ours.SessionStart[0].additionalContextLimit, 0, 'context stays inline');
+  assert.match(ours.Stop[0].command, /agent-memory hook codex stop \|\| true$/);
+
+  assert.equal(
+    read(dir, '.codex/config.toml'),
+    'model = "gpt-6"\n\n[features]\nmemories = false # managed by agent-memory\nhooks = true\n\n[mcp_servers.docs]\ncommand = "docs-mcp"\n',
+  );
+  assert.match(read(dir, 'AGENTS.md'), /shared-agent-memory:start/);
+  assert.match(run(dir, ['install', '--agents', 'codex']).out, /trust the project and review its hooks/);
+
+  assert.equal(run(dir, ['uninstall', '--agents', 'codex']).code, 0);
+  assert.deepEqual(readJson(dir, '.codex/hooks.json'), userHooks);
+  assert.equal(read(dir, '.codex/config.toml'), userConfig);
+  assert.ok(!fs.existsSync(path.join(dir, 'AGENTS.md')), 'AGENTS.md we created is removed');
+});
+
+test('codex: files created by install are removed again, and explicit memories settings are kept', () => {
+  const dir = tempRepo();
+  run(dir, ['install', '--agents', 'codex']);
+  assert.equal(read(dir, '.codex/config.toml'), '[features] # managed by agent-memory\nmemories = false # managed by agent-memory\n');
+  run(dir, ['uninstall']);
+  assert.ok(!fs.existsSync(path.join(dir, '.codex')), '.codex/ we created is removed');
+
+  // Top-level dotted keys: a [features] table would redefine `features`.
+  const dotted = tempRepo({ '.codex/config.toml': 'features.hooks = true\n\n[tui]\ntheme = "dark"\n' });
+  run(dotted, ['install', '--agents', 'codex']);
+  assert.equal(read(dotted, '.codex/config.toml'), 'features.hooks = true\n\nfeatures.memories = false # managed by agent-memory\n[tui]\ntheme = "dark"\n');
+  run(dotted, ['uninstall', '--agents', 'codex']);
+  assert.equal(read(dotted, '.codex/config.toml'), 'features.hooks = true\n\n[tui]\ntheme = "dark"\n');
+
+  const mine = tempRepo({ '.codex/config.toml': '[features]\nmemories = true\n' });
+  const r = run(mine, ['install', '--agents', 'codex']);
+  assert.match(r.out, /memories = true set by you; left as is/);
+  assert.equal(read(mine, '.codex/config.toml'), '[features]\nmemories = true\n');
+  assert.match(run(mine, ['doctor']).out, /✗ Codex memories off/);
+
+  const off = tempRepo();
+  run(off, ['install', '--memory-only']);
+  const config = readJson(off, '.agent-memory.json');
+  config.codex = { disableMemories: false };
+  write(off, { '.agent-memory.json': config });
+  run(off, ['install', '--agents', 'codex']);
+  assert.ok(!fs.existsSync(path.join(off, '.codex/config.toml')), 'codex.disableMemories: false');
+});
+
+test('codex: uninstalling Antigravity keeps the AGENTS.md protocol Codex still reads', () => {
+  const dir = tempRepo();
+  run(dir, ['install']);
+  assert.match(read(dir, 'CLAUDE.md'), /@AGENTS\.md/);
+  run(dir, ['uninstall', '--agents', 'antigravity']);
+  assert.match(read(dir, 'AGENTS.md'), /shared-agent-memory:start/);
+  assert.match(read(dir, 'CLAUDE.md'), /@AGENTS\.md/, 'CLAUDE.md keeps importing it');
+  assert.ok(!fs.existsSync(path.join(dir, '.agents/hooks.json')));
+});
+
+test('codex: session-start, stop and session-end hooks', () => {
+  const dir = tempRepo({ 'src/a.js': '1\n', 'CLAUDE.md': '# CLAUDE.md\n\nAlways run the linter before committing.\n' });
+  run(dir, ['install', '--memory-only']);
+  commitAll(dir);
+  run(dir, ['handoff', '--summary', 'Codex hook test', '--skip-git']);
+  const p = { cwd: dir, session_id: 'cx-1', hook_event_name: 'SessionStart', source: 'startup', model: 'm', permission_mode: 'default', transcript_path: null };
+
+  const start = JSON.parse(hook('codex', 'session-start', p).out);
+  assert.equal(start.hookSpecificOutput.hookEventName, 'SessionStart');
+  assert.match(start.hookSpecificOutput.additionalContext, /Codex hook test/);
+  assert.match(start.hookSpecificOutput.additionalContext, /Always run the linter/, 'CLAUDE.md reaches Codex');
+
+  const stop = { ...p, hook_event_name: 'Stop', turn_id: 't1', stop_hook_active: false, last_assistant_message: 'done' };
+  assert.equal(hook('codex', 'stop', stop).out, '', 'no changes yet');
+  write(dir, { 'src/a.js': '2\n' });
+  const reminder = JSON.parse(hook('codex', 'stop', stop).out);
+  assert.deepEqual(Object.keys(reminder).sort(), ['decision', 'reason'], 'only keys the Codex Stop schema allows');
+  assert.equal(reminder.decision, 'block');
+  assert.match(reminder.reason, /--session cx-1 --agent codex/);
+  write(dir, { 'src/a.js': '3\n' });
+  assert.equal(hook('codex', 'stop', { ...stop, stop_hook_active: true }).out, '', 'loop-safe');
+
+  assert.equal(hook('codex', 'session-end', { cwd: dir, session_id: 'cx-1', hook_event_name: 'SessionEnd', reason: 'other', transcript_path: null }).code, 0);
+  const status = read(dir, 'docs/memory/status.md');
+  assert.match(status, /> agent: codex · ended: .* · handoff: no · session: cx-1\n/);
+  assert.doesNotMatch(status, /reason: other/);
+
+  assert.equal(run(os.tmpdir(), ['hook', 'codex', 'stop'], 'not json').out, '');
+});
+
+test('codex: the agent name is detected inside Codex, even when started from Claude Code', () => {
+  const dir = tempRepo();
+  run(dir, ['install', '--memory-only']);
+  const r = run(dir, ['save', 'learning', 'Detected agent', '--body', 'x'], undefined, { CODEX_THREAD_ID: 'th-1', CLAUDECODE: '1' });
+  assert.equal(r.code, 0, r.err);
+  assert.match(read(dir, 'docs/memory/learnings.md'), /> agent: codex/);
+  run(dir, ['save', 'learning', 'Sandboxed', '--body', 'x'], undefined, { CODEX_SANDBOX: 'seatbelt' });
+  assert.equal(read(dir, 'docs/memory/learnings.md').match(/> agent: codex/g).length, 2);
+});
+
+test('install and doctor point out an agent CLI that is installed but not set up here', () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-bin-'));
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\n', { mode: 0o755 });
+  const withCodex = { PATH: `${bin}:/usr/bin:/bin` };
+  const withoutAgents = { PATH: '/usr/bin:/bin' };
+  const dir = tempRepo();
+  run(dir, ['install', '--agents', 'claude,antigravity']);
+
+  const hint = /`codex` is installed but not set up here; to add: agent-memory install --agents claude,antigravity,codex/;
+  assert.match(run(dir, ['install'], undefined, withCodex).out, hint);
+  assert.match(run(dir, ['doctor'], undefined, withCodex).out, new RegExp(`! ${hint.source}`));
+  assert.doesNotMatch(run(dir, ['install', '--agents', 'claude'], undefined, withCodex).out, /not set up here/, 'an explicit choice is not questioned');
+  run(dir, ['install', '--agents', 'claude,antigravity']);
+  assert.doesNotMatch(run(dir, ['doctor'], undefined, withoutAgents).out, /not set up here/, 'nothing to add when codex is not installed');
+});
+
+test('doctor reports the Codex hooks', () => {
+  const dir = tempRepo();
+  run(dir, ['install']);
+  const r = run(dir, ['doctor']);
+  assert.equal(r.code, 0, r.out);
+  for (const label of ['SessionStart', 'Stop', 'SessionEnd']) assert.match(r.out, new RegExp(`✓ \\.codex/hooks\\.json ${label} hook`));
+  assert.match(r.out, /✓ Codex memories off/);
+  write(dir, { '.codex/hooks.json': '{ nope' });
+  assert.match(run(dir, ['doctor']).out, /✗ \.codex\/hooks\.json is valid JSON/);
+});
+
 // --- Token budget -----------------------------------------------------------------------
 
 test('context never exceeds context.maxChars', () => {
@@ -552,11 +702,11 @@ test('session.onStop can turn the reminder off for one agent only', () => {
   write(dir, { '.agent-memory.json': config });
   assert.equal(run(dir, ['config']).code, 0);
 
-  config.session.onStop = { codex: 'off' };
+  config.session.onStop = { gpt: 'off' };
   write(dir, { '.agent-memory.json': config });
   const bad = run(dir, ['read']);
   assert.equal(bad.code, 1);
-  assert.match(bad.err, /"session\.onStop" must be "remind", "off", or an object mapping claude\/antigravity/);
+  assert.match(bad.err, /"session\.onStop" must be "remind", "off", or an object mapping claude\/antigravity\/codex/);
 });
 
 // --- Issue #1: headings inside a body -------------------------------------------------------

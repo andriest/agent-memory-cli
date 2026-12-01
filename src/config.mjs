@@ -6,7 +6,7 @@ import { readText, writeIfChanged } from './fsutil.mjs';
 
 export const CONFIG_FILE = '.agent-memory.json';
 export const DEFAULT_DIR = 'docs/memory';
-export const AGENTS = ['claude', 'antigravity'];
+export const AGENTS = ['claude', 'antigravity', 'codex'];
 export const SECTIONS = ['handoff', 'status', 'project', 'decisions', 'learnings', 'files'];
 
 export const DEFAULT_CONFIG = {
@@ -17,8 +17,9 @@ export const DEFAULT_CONFIG = {
     recent: 5,
     sections: [...SECTIONS],
     files: [],
-    // Inject the other agent's instruction file at session start (CLAUDE.md for Antigravity,
-    // GEMINI.md for Claude Code), so project instructions reach every agent.
+    // Inject the instruction files an agent does not read itself at session start (CLAUDE.md for
+    // Antigravity, GEMINI.md for Claude Code, both for Codex), so project instructions reach
+    // every agent.
     agentInstructions: true,
   },
   handoff: {
@@ -44,6 +45,11 @@ export const DEFAULT_CONFIG = {
     // Import Claude Code auto memory on the first `install`: "auto" (per branch when
     // `branches` is configured, otherwise everything), "all", "branch" or "off".
     importOnInstall: 'auto',
+  },
+  codex: {
+    // Set `memories = false` under [features] in .codex/config.toml so docs/memory is the only
+    // memory.
+    disableMemories: true,
   },
   // Other names a branch goes by in notes, e.g. { "brand/aurora": ["Aurora Shop"] }.
   // Used by `import claude --branch` to tell which memories belong to which branch.
@@ -102,6 +108,7 @@ const SCHEMA = {
   'claude.disableAutoMemory': CHECKS.boolean,
   'claude.importOnInstall': enumOf(['auto', 'all', 'branch', 'off']),
   'claude.importedAt': CHECKS.string,
+  'codex.disableMemories': CHECKS.boolean,
   'handoff.keep': CHECKS.posint,
   'handoff.gitChanges': CHECKS.boolean,
   'session.onStop': stopMode,

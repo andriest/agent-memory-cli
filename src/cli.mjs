@@ -33,13 +33,13 @@ const HELP = `agent-memory ${VERSION} — shared, git-tracked memory for coding 
 Usage: agent-memory <command> [options]
 
 Setup (once per repository)
-  install [path] [--agents claude,antigravity] [--dir <path>] [--memory-only]
+  install [path] [--agents claude,antigravity,codex] [--dir <path>] [--memory-only]
           [--per-branch] [--skip-import]
                           One-time setup: create docs/memory/ and .agent-memory.json, wire
-                          Claude Code + Antigravity to it (instructions, hooks, commands),
-                          turn off Claude's private auto memory, and import it on the first
-                          run (--per-branch: only this branch's memories). Safe to re-run;
-                          never overwrites memory content. Alias: init
+                          Claude Code, Antigravity and Codex to it (instructions, hooks,
+                          commands), turn off their private memories, and import Claude's on
+                          the first run (--per-branch: only this branch's memories). Safe to
+                          re-run; never overwrites memory content. Alias: init
   uninstall [path] [--agents …]
                           Remove integrations (memory files and config are kept)
   doctor [path]           Check config, memory files, hooks and the CLI on PATH
@@ -66,7 +66,7 @@ Migration
                           removes earlier imports the filters now exclude
 
 Internal
-  hook <claude|antigravity> <session-start|stop|session-end>
+  hook <claude|antigravity|codex> <session-start|stop|session-end>
                           Hook entry point (reads the agent's hook JSON on stdin)
 
 Global options
@@ -74,7 +74,7 @@ Global options
   -h, --help      Show help        -v, --version   Show version
 
 "-" as a value for --body/--notes reads it from stdin.
-Agent name defaults to $AGENT_MEMORY_AGENT, or "claude" inside Claude Code.
+Agent name defaults to $AGENT_MEMORY_AGENT, or "codex" / "claude" inside Codex / Claude Code.
 `;
 
 const OPTIONS = {
@@ -128,8 +128,12 @@ function int(value, name) {
 
 const stdinOr = (value) => (value === '-' ? fs.readFileSync(0, 'utf8') : value ?? '');
 
+// Codex is checked first: a Codex session started from a Claude Code terminal inherits CLAUDECODE.
 function detectAgent(explicit) {
-  return explicit || process.env.AGENT_MEMORY_AGENT || (process.env.CLAUDECODE ? 'claude' : 'unknown');
+  const env = process.env;
+  if (explicit || env.AGENT_MEMORY_AGENT) return explicit || env.AGENT_MEMORY_AGENT;
+  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX) return 'codex';
+  return env.CLAUDECODE ? 'claude' : 'unknown';
 }
 
 function rel(project, file) {
@@ -143,8 +147,19 @@ function printResults(project, results) {
   }
 }
 
-function onPath() {
-  return spawnSync('sh', ['-c', 'command -v agent-memory'], { stdio: 'ignore' }).status === 0;
+function onPath(command = 'agent-memory') {
+  return spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
+}
+
+// Agents whose CLI is on this machine but which this repository is not set up for, typically
+// because it was installed before the tool supported them: its saved `agents` list is kept.
+const AGENT_COMMANDS = { claude: 'claude', antigravity: 'agy', codex: 'codex' };
+
+function addAgentsHint(config) {
+  const missing = AGENTS.filter((a) => !config.agents.includes(a) && onPath(AGENT_COMMANDS[a]));
+  if (!missing.length) return null;
+  const names = missing.map((a) => `\`${AGENT_COMMANDS[a]}\``).join(' and ');
+  return `${names} ${missing.length > 1 ? 'are' : 'is'} installed but not set up here; to add: agent-memory install --agents ${[...config.agents, ...missing].join(',')}`;
 }
 
 // Setup commands take an optional target path; everything else works from the cwd.
@@ -175,9 +190,14 @@ function installCommand(_, values, args) {
   out('\nClaude Code memory');
   out(`  ${autoImport(project, values)}`);
 
-  const files = [`${project.relDir}/`, CONFIG_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/', '.agents/'];
-  out(`\nReady. Start \`claude\` or \`agy\` in ${project.root}; the shared memory loads automatically.`);
+  const files = [`${project.relDir}/`, CONFIG_FILE, 'AGENTS.md', 'CLAUDE.md', '.claude/', '.agents/', '.codex/'];
+  out(`\nReady. Start \`claude\`, \`agy\` or \`codex\` in ${project.root}; the shared memory loads automatically.`);
+  if (project.config.agents.includes('codex') && !values['memory-only'] && !values['skip-install']) {
+    out('Codex runs project hooks only after you trust the project and review its hooks: accept both the first time you start `codex` here.');
+  }
   out(`Review the changes, then commit: ${files.join(' ')}`);
+  const hint = !values.agents && !values.only && !values['memory-only'] && addAgentsHint(project.config);
+  if (hint) out(`Tip: ${hint}`);
   if (!onPath()) out('Note: `agent-memory` is not on your PATH, so hooks will stay silent. See README → Installation.');
 }
 
@@ -238,6 +258,8 @@ const commands = {
     const stop = config.agents.map((a) => `${a} ${stopModeFor(config, a)}`).join(', ') || stopModeFor(config, 'claude');
     out(`    agents: ${config.agents.join(', ') || '(none)'} · stop reminder: ${stop} · session end: ${config.session.onEnd}`);
     out(`    tests.command: ${config.tests.command || '(not set)'}`);
+    const hint = addAgentsHint(config);
+    if (hint) out(`  ! ${hint}`);
 
     out(`\nMemory (${project.relDir}/)`);
     const expected = ['decisions', 'learnings', 'handoff'];
@@ -416,6 +438,7 @@ const commands = {
 const NOOP = {
   claude: () => '',
   antigravity: (event) => (event === 'stop' ? JSON.stringify({ decision: 'stop' }) : '{}'),
+  codex: () => '',
 };
 
 function readHookInput() {
@@ -441,29 +464,39 @@ function runHook(agent, event = 'session-start') {
     if (event === 'session-start') {
       const context = onSessionStart(project, { agent, sessionId, source: input.source });
       if (context) {
-        // Antigravity: injectSteps[].systemMessage is an object holding the message text.
-        output = agent === 'claude' ? context : JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
+        // Claude Code adds plain stdout to the context. Codex needs JSON. Antigravity:
+        // injectSteps[].systemMessage is an object holding the message text.
+        output = {
+          claude: () => context,
+          codex: () => JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }),
+          antigravity: () => JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] }),
+        }[agent]();
       }
     } else if (event === 'stop') {
       // Antigravity reports cancelled/errored stops; only remind after a normal, idle finish.
-      const normalFinish = agent === 'claude' || (input.fullyIdle !== false && !input.error);
+      const normalFinish = agent !== 'antigravity' || (input.fullyIdle !== false && !input.error);
       const reason = normalFinish
         ? onStop(project, { agent, sessionId, alreadyContinued: input.stop_hook_active === true })
         : null;
       if (reason) {
         // Claude Code: additionalContext keeps the turn going like `decision: "block"` (same loop
-        // protections) but is labelled "Stop hook feedback" instead of a hook error.
+        // protections) but is labelled "Stop hook feedback" instead of a hook error. Codex's Stop
+        // output has no additionalContext, so it continues through `decision: "block"`.
         output = JSON.stringify(
-          agent === 'claude'
-            ? { hookSpecificOutput: { hookEventName: 'Stop', additionalContext: reason } }
-            : { decision: 'continue', reason },
+          {
+            claude: { hookSpecificOutput: { hookEventName: 'Stop', additionalContext: reason } },
+            codex: { decision: 'block', reason },
+            antigravity: { decision: 'continue', reason },
+          }[agent],
         );
       } else if (agent === 'antigravity') {
         // Antigravity has no session-end event: refresh the status snapshot whenever it stops.
         onSessionEnd(project, { agent, sessionId, reason: input.terminationReason, final: false });
       }
     } else if (event === 'session-end') {
-      onSessionEnd(project, { agent, sessionId, reason: input.reason, final: true });
+      // Codex always reports the reason "other", which says nothing.
+      const reason = agent === 'codex' && input.reason === 'other' ? null : input.reason;
+      onSessionEnd(project, { agent, sessionId, reason, final: true });
     }
   } catch (e) {
     if (process.env.AGENT_MEMORY_DEBUG) err(`agent-memory hook: ${e.stack}`);

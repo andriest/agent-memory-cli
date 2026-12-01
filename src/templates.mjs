@@ -7,7 +7,7 @@ export const MANAGED_MARKER = '<!-- managed by shared-agent-memory: edits are ov
 export function protocolBlock(d) {
   return `## Shared agent memory
 
-This repository keeps durable memory shared by every coding agent (Claude Code, Gemini Antigravity, …) in \`${d}/\` — plain Markdown committed to git. It is the source of truth for project context, past decisions, learnings and work in progress. Use the \`agent-memory\` CLI when it is installed; otherwise read and edit the files directly, following the format in \`${d}/README.md\`.
+This repository keeps durable memory shared by every coding agent (Claude Code, Codex, Gemini Antigravity, …) in \`${d}/\` — plain Markdown committed to git. It is the source of truth for project context, past decisions, learnings and work in progress. Use the \`agent-memory\` CLI when it is installed; otherwise read and edit the files directly, following the format in \`${d}/README.md\`.
 
 **Start of session**
 - Unless the memory was already injected into your context by a hook, run \`agent-memory read\` (fallback: read the top entry of \`${d}/handoff.md\`, then \`${d}/project.md\`; in \`${d}/decisions.md\` and \`${d}/learnings.md\`, list the \`## \` headings (for example \`grep -n '^## ' <file>\`) and open only the relevant entries instead of reading the whole file).
@@ -30,7 +30,7 @@ This repository keeps durable memory shared by every coding agent (Claude Code, 
 - Never write secrets, tokens, credentials or personal data to memory; it is committed to git.
 - Save only durable knowledge that is not obvious from the code or git history. No transcripts or step-by-step logs.
 - Memory can be stale: verify file, function and command names against the code before relying on them.
-- Use your agent name consistently: \`claude\` for Claude Code, \`antigravity\` for Gemini Antigravity.`;
+- Use your agent name consistently: \`claude\` for Claude Code, \`codex\` for Codex, \`antigravity\` for Gemini Antigravity.`;
 }
 
 // What CLAUDE.md gets when AGENTS.md carries the protocol: Claude Code skips AGENTS.md
@@ -196,7 +196,7 @@ argument-hint: [optional notes or focus]
 ---
 ${MANAGED_MARKER}
 
-Write a handoff to the shared project memory so the next agent (Claude Code or Antigravity) can continue.
+Write a handoff to the shared project memory so the next agent (Claude Code, Codex or Antigravity) can continue.
 
 1. Review what happened this session (the conversation, \`git status\`, \`git diff --stat\`).
 2. Save durable decisions or learnings that are not recorded yet (\`agent-memory search\` first, then \`agent-memory save decision|learning … --agent claude\`). Update \`${d}/project.md\` directly if the stack, commands, architecture or conventions changed.
@@ -231,7 +231,7 @@ description: Write a shared-memory handoff (${d}) so another agent can continue
 ---
 ${MANAGED_MARKER}
 
-Write a handoff to the shared project memory so the next agent (Claude Code or Antigravity) can continue. Include any notes the user gave with this command.
+Write a handoff to the shared project memory so the next agent (Claude Code, Codex or Antigravity) can continue. Include any notes the user gave with this command.
 
 1. Review what happened this session (the conversation, \`git status\`, \`git diff --stat\`).
 2. Save durable decisions or learnings that are not recorded yet (\`agent-memory search\` first, then \`agent-memory save decision|learning … --agent antigravity\`). Update \`${d}/project.md\` directly if the stack, commands, architecture or conventions changed.
@@ -257,13 +257,12 @@ Save what the user asked to remember to the shared project memory.
 
 // Hooks stay harmless on machines where the CLI is not installed: they print the agent's
 // "do nothing" output instead of failing. Antigravity's Stop requires a `decision`; any value
-// other than "continue" lets the agent stop.
+// other than "continue" lets the agent stop. Claude Code and Codex accept empty output.
 const NOOP_OUTPUT = {
-  claude: 'true',
   antigravity: { 'session-start': "echo '{}'", stop: `echo '{"decision":"stop"}'` },
 };
 
 export function hookCommand(agent, event) {
-  const fallback = agent === 'claude' ? NOOP_OUTPUT.claude : NOOP_OUTPUT.antigravity[event];
+  const fallback = NOOP_OUTPUT[agent]?.[event] ?? 'true';
   return `command -v agent-memory >/dev/null 2>&1 && agent-memory hook ${agent} ${event} || ${fallback}`;
 }

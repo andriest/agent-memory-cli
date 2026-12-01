@@ -399,8 +399,8 @@ function ownInstructions(project, name) {
 
 // Instruction files each agent does not load by itself: Antigravity reads AGENTS.md and
 // GEMINI.md but not CLAUDE.md; Claude Code reads CLAUDE.md (which imports AGENTS.md) but not
-// GEMINI.md.
-const FOREIGN_INSTRUCTIONS = { antigravity: ['CLAUDE.md'], claude: ['GEMINI.md'] };
+// GEMINI.md; Codex reads only AGENTS.md.
+const FOREIGN_INSTRUCTIONS = { antigravity: ['CLAUDE.md'], claude: ['GEMINI.md'], codex: ['CLAUDE.md', 'GEMINI.md'] };
 
 function agentInstructions(project, agent) {
   if (!project.config.context.agentInstructions) return [];

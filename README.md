@@ -1,6 +1,6 @@
 # Shared Agent Memory
 
-Shared project memory for coding agents such as **Claude Code** and **Gemini Antigravity**.
+Shared project memory for coding agents such as **Claude Code**, **Codex** and **Gemini Antigravity**.
 Memory is plain Markdown in `docs/memory/`, committed to the repository.
 No server, database, API keys or OpenClaw required.
 
@@ -28,8 +28,8 @@ protocol, and per-agent automation (hooks) is an addition, not a requirement.
             └────────────────────────────────────────────┘
 ```
 
-The tool **never touches** Claude's (`~/.claude/…`) or Gemini's (`~/.gemini/…`) internal memory
-directories. Memory therefore stays auditable, can be reviewed in pull requests, and moves to
+The tool **never touches** Claude's (`~/.claude/…`), Codex's (`~/.codex/…`) or Gemini's
+(`~/.gemini/…`) internal memory directories. Memory therefore stays auditable, can be reviewed in pull requests, and moves to
 another machine with a `git clone`.
 
 ## Installation
@@ -50,29 +50,33 @@ Three equivalent command names are installed: `shared-memory`, `agent-memory` an
 shared-memory install .          # or: shared-memory install ~/projects/my-app
 ```
 
-That is the whole setup. Then start `claude` or `agy` in the project: the shared memory, the
-project instructions and the previous handoff load automatically. Review the changes and
-commit them so the setup travels with the repository:
+That is the whole setup. Then start `claude`, `codex` or `agy` in the project: the shared
+memory, the project instructions and the previous handoff load automatically. Codex runs a
+project's hooks only after you trust the project and review the hooks, so accept both the first
+time you start `codex` there. Review the changes and commit them so the setup travels with the
+repository:
 
 ```sh
-git add docs/memory .agent-memory.json AGENTS.md CLAUDE.md .claude .agents
+git add docs/memory .agent-memory.json AGENTS.md CLAUDE.md .claude .agents .codex
 git commit -m "Add shared agent memory"
 ```
 
 On the first run `install` does everything:
 
 1. **Creates the shared memory** in `docs/memory/` and the config `.agent-memory.json`.
-2. **Wires both agents to it**: the memory protocol in `AGENTS.md`, session hooks, and the
-   `/memory-handoff` and `/memory-save` commands for each agent.
+2. **Wires every agent to it**: the memory protocol in `AGENTS.md`, session hooks, and the
+   `/memory-handoff` and `/memory-save` commands for Claude Code and Antigravity.
 3. **Connects their instruction files** without moving your content. Claude Code skips
    `AGENTS.md` whenever a `CLAUDE.md` exists, so `CLAUDE.md` gets an `@AGENTS.md` import.
    Antigravity does not read `CLAUDE.md`, so its session-start hook includes `CLAUDE.md`'s own
-   instructions; Claude's hook does the same for `GEMINI.md`.
+   instructions; Claude's hook does the same for `GEMINI.md`, and Codex's for both.
 4. **Imports Claude Code's private auto memory** for this project (personal `user` memories and
    anything that looks like a secret are skipped). This happens once: the time is recorded as
    `claude.importedAt`, so later installs never re-add entries you deleted.
-5. **Turns off Claude Code's private auto memory** for the project (`"autoMemoryEnabled": false`),
-   so new knowledge goes to the shared memory. An explicit value you already set is kept.
+5. **Turns off the agents' private memories** for the project: Claude Code's auto memory
+   (`"autoMemoryEnabled": false`) and Codex's memories (`memories = false` under `[features]` in
+   `.codex/config.toml`), so new knowledge goes to the shared memory. An explicit value you
+   already set is kept.
 
 For a repository where **each branch has its own rules**, run `shared-memory install . --per-branch`
 on each branch, after listing branch aliases (see
@@ -94,29 +98,36 @@ checks the result. Files it touches:
 | `CLAUDE.md` | Claude Code | An `@AGENTS.md` import between markers (the rest of the file is untouched) |
 | `.claude/settings.json` | Claude Code | Project hooks `SessionStart`, `Stop`, `SessionEnd`; `"autoMemoryEnabled": false` |
 | `.claude/commands/memory-{handoff,save}.md` | Claude Code | `/memory-handoff`, `/memory-save` |
-| `AGENTS.md` | Antigravity (+ other agents) | The memory protocol block |
+| `AGENTS.md` | Antigravity, Codex (+ other agents) | The memory protocol block |
 | `.agents/hooks.json` | Antigravity IDE & CLI | Workspace hooks: `SessionStart`, `Stop` |
 | `.agents/workflows/memory-{handoff,save}.md` | Antigravity | `/memory-handoff`, `/memory-save` |
+| `.codex/hooks.json` | Codex | Project hooks `SessionStart`, `Stop`, `SessionEnd` |
+| `.codex/config.toml` | Codex | `memories = false` under `[features]`, marked `# managed by agent-memory` |
 
 Options:
 
-- `--agents claude` or `--agents antigravity` installs a single agent. The choice is saved in the
-  config. With Claude Code alone, `CLAUDE.md` gets the protocol itself instead of an import.
+- `--agents claude`, `--agents codex` or `--agents antigravity` installs a single agent, and a
+  list such as `--agents claude,codex` installs several. The choice is saved in the config. With
+  Claude Code alone, `CLAUDE.md` gets the protocol itself instead of an import. A repository set up
+  before Codex support keeps its saved list: add Codex with
+  `shared-memory install . --agents claude,antigravity,codex`. `install` and `doctor` print this
+  command when an agent's CLI (`claude`, `agy` or `codex`) is installed but not set up in the
+  repository.
 - `--per-branch` imports only the current branch's Claude memories (see above).
 - `--skip-import` skips the Claude memory import. `--memory-only` creates the memory without any
   agent integration.
 - `--dir .memory` uses a different memory location.
 
-`uninstall` removes the integrations, including the `autoMemoryEnabled` setting it added, and
-restores your files exactly as they were. Memory files and the config are kept.
+`uninstall` removes the integrations, including the `autoMemoryEnabled` and `memories` settings
+it added, and restores your files exactly as they were. Memory files and the config are kept.
 
 ## Session automation
 
-| When | Claude Code | Antigravity | What happens |
-| --- | --- | --- | --- |
-| **Session start** | `SessionStart` | `SessionStart` | Memory context is injected: latest handoff, status, `project.md`, recent decisions and learnings, and extra files from the config, within `context.maxChars`. After `clear` or `compact` it is injected again; a resumed session only gets it again if the memory changed in the meantime. The working-tree state is recorded as the baseline. |
-| **Agent finishes a reply** | `Stop` | `Stop` | If this session changed files since it started or since the last handoff, the agent gets a short reminder to write a handoff with `--session <id>` (and, only if relevant, to save a decision or learning, or run the configured tests). |
-| **Session closes** | `SessionEnd` | *(every `Stop`)* | A deterministic snapshot (no model involved) is written to `status.md`: agent, time, branch, uncommitted changes, and whether a handoff was written. |
+| When | Claude Code | Codex | Antigravity | What happens |
+| --- | --- | --- | --- | --- |
+| **Session start** | `SessionStart` | `SessionStart` | `SessionStart` | Memory context is injected: latest handoff, status, `project.md`, recent decisions and learnings, and extra files from the config, within `context.maxChars`. After `clear` or `compact` it is injected again; a resumed session only gets it again if the memory changed in the meantime. The working-tree state is recorded as the baseline. |
+| **Agent finishes a reply** | `Stop` | `Stop` | `Stop` | If this session changed files since it started or since the last handoff, the agent gets a short reminder to write a handoff with `--session <id>` (and, only if relevant, to save a decision or learning, or run the configured tests). |
+| **Session closes** | `SessionEnd` | `SessionEnd` | *(every `Stop`)* | A deterministic snapshot (no model involved) is written to `status.md`: agent, time, branch, uncommitted changes, and whether a handoff was written. |
 
 The `Stop` reminder is designed to stay out of the way:
 
@@ -127,9 +138,11 @@ The `Stop` reminder is designed to stay out of the way:
 - **Feedback, not an error.** In Claude Code the reminder is returned as
   `hookSpecificOutput.additionalContext`, which the transcript labels "Stop hook feedback".
   A `decision: "block"` would be labelled "Stop hook error" even though nothing failed.
+  Codex's `Stop` output has no `additionalContext`, so there it is `{"decision": "block", "reason": …}`.
   In Antigravity it is a `{"decision": "continue", "reason": …}` system message.
-- **Loop-safe.** Claude uses `stop_hook_active` (and Claude Code's own cap on consecutive
-  continuations). Antigravity is only reminded when `fullyIdle` is true and there is no error.
+- **Loop-safe.** Claude Code and Codex use `stop_hook_active` (and Claude Code's own cap on
+  consecutive continuations). Antigravity is only reminded when `fullyIdle` is true and there is
+  no error.
 - **One entry per session.** A handoff with the same `--session` **replaces** that session's entry, so `handoff.md` does not pile up.
 - **Short.** About 450 characters with one required command, because every reminder costs the
   agent an extra turn. Tests are only mentioned when `tests.command` is set.
@@ -280,7 +293,7 @@ rejected with a clear message; unknown keys only produce a warning.
 ```jsonc
 {
   "dir": "docs/memory",                  // memory location
-  "agents": ["claude", "antigravity"],   // integrations installed by `install`
+  "agents": ["claude", "antigravity", "codex"],  // integrations installed by `install`
   "context": {
     "maxChars": 8000,                    // hard limit for the injected context (Claude truncates hook output over 10,000)
     "recent": 5,                         // number of recent decisions/learnings
@@ -310,6 +323,9 @@ rejected with a clear message; unknown keys only produce a warning.
                                          // when `branches` is set), "all", "branch" or "off";
                                          // `importedAt` is recorded afterwards
   },
+  "codex": {
+    "disableMemories": true              // install sets `memories = false` in .codex/config.toml
+  },
   "branches": {}                         // branch aliases for `import claude --branch`, e.g.
                                          // { "brand/aurora": ["Aurora Shop"] }
 }
@@ -329,8 +345,9 @@ read through `context.files`. A pattern without `/` matches the file name in any
 - **Safe concurrent writes.** Writes use a lock file and are atomic.
 - **Hooks never break a session.** If the CLI is not installed, the memory does not exist, or an
   error occurs, the hook emits each agent's valid "do nothing" output and exits 0.
-- **Merge, never overwrite.** Your hooks in `.claude/settings.json` and `.agents/hooks.json`,
-  including ones on the same events, are kept in their original order. Malformed JSON files are
+- **Merge, never overwrite.** Your hooks in `.claude/settings.json`, `.agents/hooks.json` and
+  `.codex/hooks.json`, including ones on the same events, are kept in their original order.
+  In `.codex/config.toml` only lines marked `# managed by agent-memory` are added or removed. Malformed JSON files are
   reported, not overwritten.
 
 ## Verified compatibility
@@ -342,6 +359,7 @@ Tested on 2026-10-28 with real headless sessions (`claude -p` and `agy -p`), not
 | Claude Code | 2.1.312 | ✅ | ✅ agent received the reminder | ✅ `SessionEnd` |
 | Antigravity CLI (`agy`) | 1.4.9 | ✅ | ✅ agent ran the tests and wrote a handoff | ✅ via `Stop` |
 | Antigravity IDE | — | not tested | not tested | not tested |
+| Codex CLI | 0.172.0 | ✅ | ✅ agent received the reminder | ✅ `SessionEnd` |
 
 The Claude Code `Stop` reminder was re-verified on 2026-10-29 after switching to
 `additionalContext`: the agent received it, continued, and wrote the session's handoff with
@@ -352,8 +370,24 @@ Instruction files were verified the same way: Claude Code read a codeword that e
 `AGENTS.md` (through the `@AGENTS.md` import inside the managed block), and Antigravity CLI read
 a codeword that existed only in `CLAUDE.md` (through its session-start hook).
 
+Codex CLI was tested on 2026-12-01 with `codex exec`. Without hooks, `AGENTS.md` alone was
+enough: given only "Continue the work in this repository", the agent ran `agent-memory read`,
+continued the latest handoff's "Next" item, ran the tests through `agent-memory test`, and wrote a
+handoff with `--agent codex`. Codex's app server reads the installed `.codex/hooks.json` (three
+hooks, no warnings) and `memories = false`. After the project and its hooks were trusted, a
+session told not to run any commands quoted the latest handoff from the injected context, and
+`SessionEnd` recorded `agent: codex` in `status.md`. In an interactive session `Stop` stayed quiet
+after a turn that changed no project file. After a turn that edited `README.md`, the agent
+received the reminder (shown to it as a hook prompt with the `--session` and `--agent codex`
+values), replied in one line because the user had asked for no handoff, and the second `Stop`
+(`stop_hook_active`) let the turn end.
+
 Notes:
 
+- **Codex trust.** Codex ignores `.codex/` in a project you have not trusted, and runs a project's
+  hooks only after you review them. Until then `AGENTS.md` still tells the agent to run
+  `agent-memory read`. Shell commands inside Codex see `CODEX_THREAD_ID`, so the agent name
+  defaults to `codex`.
 - **Antigravity IDE** uses the same `.agents/hooks.json` file and format according to the
   documentation, but has not been tested directly. If hooks do not run in the IDE, `AGENTS.md`
   (supported since IDE 1.20.5) still tells the agent to run `agent-memory read`.
@@ -383,7 +417,7 @@ working tree. Anything that should be shared across machines belongs in a handof
 ## Development
 
 ```sh
-npm test       # node:test, no dependencies (45 tests)
+npm test       # node:test, no dependencies (55 tests)
 ```
 
 Code layout:
@@ -392,7 +426,7 @@ Code layout:
 - `src/session.mjs` — session logic (start/stop/end) and the test runner
 - `src/memory.mjs` — memory operations, context, search, handoffs
 - `src/config.mjs` — defaults and validation for `.agent-memory.json`
-- `src/integrations.mjs` — install/uninstall/inspect for Claude Code and Antigravity
+- `src/integrations.mjs` — install/uninstall/inspect for Claude Code, Antigravity and Codex
 - `src/git.mjs` — git status, working-tree fingerprint, sensitive path filter
 - `src/templates.mjs` — all text written into target repositories
 - `src/markdown.mjs` — entry parser and managed blocks

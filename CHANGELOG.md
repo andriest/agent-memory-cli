@@ -6,6 +6,27 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Codex CLI support. `install` (or `--agents codex`) writes the protocol to `AGENTS.md`, project
+  hooks to `.codex/hooks.json` (`SessionStart`, `Stop`, `SessionEnd`) and `memories = false` to
+  `.codex/config.toml`, marked so `uninstall` removes exactly that line. Codex receives the
+  session-start context as `additionalContext` (kept inline, not moved to a file), and the stop
+  reminder as `decision: "block"`, the only way its `Stop` hook can continue a turn. Its
+  session-start context also includes `CLAUDE.md` and `GEMINI.md`, which Codex does not read.
+  Codex runs project hooks only after you trust the project and review the hooks.
+- New config key `codex.disableMemories` (default `true`).
+- The agent name defaults to `codex` inside Codex, even when Codex was started from a Claude Code
+  terminal.
+
+### Changed
+
+- New repositories get all three agents by default. A repository set up earlier keeps its saved
+  `agents` list; add Codex with `install --agents claude,antigravity,codex`. `install` and
+  `doctor` print that command when an agent's CLI (`claude`, `agy` or `codex`) is on the PATH but
+  not set up in the repository.
+- Uninstalling Antigravity keeps the `AGENTS.md` protocol while Codex is still installed.
+
 ## [0.6.3] - 2026-11-30
 
 ### Changed

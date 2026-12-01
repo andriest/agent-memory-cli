@@ -17,7 +17,8 @@ const HOOK_KEY = 'shared-agent-memory';
 const HOOK_SIGNATURE = 'agent-memory hook';
 
 // Hook events installed per agent. Claude Code: project-level hooks in .claude/settings.json.
-// Antigravity (IDE and CLI): workspace hooks in .agents/hooks.json.
+// Antigravity (IDE and CLI): workspace hooks in .agents/hooks.json. Codex: project hooks in
+// .codex/hooks.json, which use Claude Code's format.
 export const CLAUDE_HOOKS = [
   { event: 'SessionStart', matcher: 'startup|resume|clear|compact', arg: 'session-start', timeout: 15 },
   { event: 'Stop', arg: 'stop', timeout: 15 },
@@ -28,6 +29,17 @@ export const ANTIGRAVITY_HOOKS = [
   { event: 'SessionStart', arg: 'session-start', timeout: 15 },
   { event: 'Stop', arg: 'stop', timeout: 15 },
 ];
+// Codex moves an additionalContext over about 2,500 tokens to a file and shows a preview;
+// `additionalContextLimit: 0` keeps the context (already capped by context.maxChars) inline.
+export const CODEX_HOOKS = [
+  { event: 'SessionStart', arg: 'session-start', timeout: 15, extra: { additionalContextLimit: 0 } },
+  { event: 'Stop', arg: 'stop', timeout: 15 },
+  // Codex caps SessionEnd hooks at 3 seconds and warns about a higher value.
+  { event: 'SessionEnd', arg: 'session-end', timeout: 3 },
+];
+
+// Agents that read the protocol from AGENTS.md.
+const AGENTS_MD_READERS = ['antigravity', 'codex'];
 
 export function resolveAgents(list) {
   if (!list) return null;
@@ -59,6 +71,8 @@ function paths(root) {
       'memory-handoff.md': antigravityHandoffWorkflow,
       'memory-save.md': antigravitySaveWorkflow,
     },
+    codexHooks: path.join(root, '.codex', 'hooks.json'),
+    codexConfig: path.join(root, '.codex', 'config.toml'),
   };
 }
 
@@ -117,6 +131,7 @@ const isOurHook = (h) => typeof h?.command === 'string' && h.command.includes(HO
 // --- Claude Code ------------------------------------------------------------------------
 
 // Remove our handlers from every event, leaving the user's hooks (and their order) intact.
+// Claude Code's format, also used by Codex.
 function withoutClaudeHooks(hooks = {}) {
   const out = {};
   for (const [event, groups] of Object.entries(hooks)) {
@@ -149,7 +164,7 @@ function installClaude(project, p, agents) {
       note: 'already imports @AGENTS.md',
     });
   } else {
-    const viaAgents = agents.includes('antigravity') || hasBlock(readText(p.agentsMd));
+    const viaAgents = agents.some((a) => AGENTS_MD_READERS.includes(a)) || hasBlock(readText(p.agentsMd));
     const result = upsertInstructions(p.claudeMd, claudeBlock(project, viaAgents));
     results.push(viaAgents ? { ...result, note: 'imports @AGENTS.md' } : result);
   }
@@ -226,9 +241,6 @@ function installAntigravity(project, p) {
 
 function uninstallAntigravity(project, p) {
   const results = [];
-  const agentsMd = readText(p.agentsMd, null);
-  if (agentsMd !== null && hasBlock(agentsMd)) results.push(stripInstructions(p.agentsMd, agentsMd));
-
   if (exists(p.antigravityHooks)) {
     const hooks = readJson(p.antigravityHooks);
     if (HOOK_KEY in hooks) {
@@ -249,6 +261,121 @@ function uninstallAntigravity(project, p) {
   return results;
 }
 
+// --- Codex ------------------------------------------------------------------------------
+
+// Codex's own `memories` feature is turned off in the project's .codex/config.toml. The file is
+// TOML, edited line by line: only lines carrying CODEX_MARK are ours, so uninstall removes
+// exactly those and an explicit value the user set is never changed.
+const CODEX_MARK = '# managed by agent-memory';
+
+const tomlHeader = (line) => /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$/.exec(line)?.[1].replace(/\s+/g, '');
+const tomlKey = (line) => /^\s*([A-Za-z0-9_.\-"' ]+?)\s*=/.exec(line)?.[1].replace(/[\s"']/g, '');
+
+// Where `features.memories` is set, and how a new setting can be added.
+function codexMemoriesState(text) {
+  const lines = text.split(/\r?\n/);
+  let table = '';
+  let value = null;
+  let featuresHeader = -1;
+  let firstHeader = -1;
+  let topLevelFeatures = false;
+  lines.forEach((line, i) => {
+    const header = tomlHeader(line);
+    if (header !== undefined) {
+      table = header;
+      if (firstHeader === -1) firstHeader = i;
+      if (header === 'features' && featuresHeader === -1) featuresHeader = i;
+      return;
+    }
+    const key = tomlKey(line);
+    if (!key) return;
+    const full = table ? `${table}.${key}` : key;
+    if (!table && (key === 'features' || key.startsWith('features.'))) topLevelFeatures = true;
+    if (full === 'features.memories') value = /=\s*true\b/.test(line) ? true : /=\s*false\b/.test(line) ? false : value;
+  });
+  return { lines, value, featuresHeader, firstHeader, topLevelFeatures };
+}
+
+function disableCodexMemories(file) {
+  const text = readText(file);
+  const s = codexMemoriesState(text);
+  if (s.value !== null) {
+    return { file, action: 'unchanged', note: s.value ? 'memories = true set by you; left as is' : 'memories off' };
+  }
+  const lines = text ? s.lines : [];
+  if (s.featuresHeader !== -1) {
+    lines.splice(s.featuresHeader + 1, 0, `memories = false ${CODEX_MARK}`);
+  } else if (s.topLevelFeatures) {
+    // Features are set with top-level keys, so a [features] table would be a duplicate.
+    lines.splice(s.firstHeader === -1 ? lines.length : s.firstHeader, 0, `features.memories = false ${CODEX_MARK}`);
+  } else {
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (lines.length) lines.push('');
+    lines.push(`[features] ${CODEX_MARK}`, `memories = false ${CODEX_MARK}`);
+  }
+  return { file, action: writeIfChanged(file, `${lines.join('\n').replace(/\n+$/, '')}\n`), note: 'memories off' };
+}
+
+function restoreCodexConfig(file) {
+  const text = readText(file, null);
+  if (text === null || !text.includes(CODEX_MARK)) return [];
+  const lines = text.split(/\r?\n/).filter((l) => !(l.includes(CODEX_MARK) && tomlKey(l)));
+  // Our [features] header goes too when nothing else is left in that table; otherwise only
+  // its marker comment is removed.
+  const at = lines.findIndex((l) => l.includes(CODEX_MARK) && tomlHeader(l) !== undefined);
+  if (at !== -1) {
+    const next = lines.findIndex((l, i) => i > at && tomlHeader(l) !== undefined);
+    const body = lines.slice(at + 1, next === -1 ? lines.length : next);
+    if (body.some((l) => l.trim() && !l.trim().startsWith('#'))) lines[at] = lines[at].replace(CODEX_MARK, '').trimEnd();
+    else lines.splice(at, 1);
+  }
+  const cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!cleaned) {
+    removeFile(file);
+    return [{ file, action: 'removed' }];
+  }
+  return [{ file, action: writeIfChanged(file, `${cleaned}\n`) }];
+}
+
+function installCodex(project, p) {
+  const results = [upsertInstructions(p.agentsMd, protocolBlock(project.relDir))];
+
+  const file = readJson(p.codexHooks);
+  const hooks = withoutClaudeHooks(file.hooks);
+  for (const h of CODEX_HOOKS) {
+    (hooks[h.event] ??= []).push({ hooks: [{ type: 'command', command: hookCommand('codex', h.arg), timeout: h.timeout, ...h.extra }] });
+  }
+  file.hooks = hooks;
+  results.push({
+    file: p.codexHooks,
+    action: writeJson(p.codexHooks, file),
+    note: `hooks: ${CODEX_HOOKS.map((h) => h.event).join(', ')}`,
+  });
+  if (project.config.codex.disableMemories) results.push(disableCodexMemories(p.codexConfig));
+  return results;
+}
+
+function uninstallCodex(project, p) {
+  const results = [];
+  if (exists(p.codexHooks)) {
+    const file = readJson(p.codexHooks);
+    if (file.hooks) {
+      const hooks = withoutClaudeHooks(file.hooks);
+      if (Object.keys(hooks).length) file.hooks = hooks;
+      else delete file.hooks;
+      if (!Object.keys(file).length) {
+        removeFile(p.codexHooks);
+        results.push({ file: p.codexHooks, action: 'removed' });
+      } else {
+        results.push({ file: p.codexHooks, action: writeJson(p.codexHooks, file) });
+      }
+    }
+  }
+  results.push(...restoreCodexConfig(p.codexConfig));
+  pruneEmptyDirs(path.dirname(p.codexHooks), project.root);
+  return results;
+}
+
 // --- Entry points -----------------------------------------------------------------------
 
 export function install(project, agents) {
@@ -256,15 +383,28 @@ export function install(project, agents) {
   const results = [];
   if (agents.includes('claude')) results.push(...installClaude(project, p, agents));
   if (agents.includes('antigravity')) results.push(...installAntigravity(project, p));
-  return results;
+  if (agents.includes('codex')) results.push(...installCodex(project, p));
+  // Antigravity and Codex both write the same AGENTS.md block: report it once.
+  return results.filter((r, i) => r.file !== p.agentsMd || results.findIndex((x) => x.file === p.agentsMd) === i);
 }
 
 export function uninstall(project, agents) {
   const p = paths(project.root);
   const results = [];
   if (agents.includes('claude')) results.push(...uninstallClaude(project, p));
-  if (agents.includes('antigravity')) {
-    results.push(...uninstallAntigravity(project, p));
+  if (agents.includes('antigravity')) results.push(...uninstallAntigravity(project, p));
+  if (agents.includes('codex')) results.push(...uninstallCodex(project, p));
+
+  // AGENTS.md keeps the protocol while another agent that reads it stays installed.
+  const remaining = project.config.agents.filter((a) => !agents.includes(a));
+  const agentsMd = readText(p.agentsMd, null);
+  if (
+    agents.some((a) => AGENTS_MD_READERS.includes(a)) &&
+    !remaining.some((a) => AGENTS_MD_READERS.includes(a)) &&
+    agentsMd !== null &&
+    hasBlock(agentsMd)
+  ) {
+    results.push(stripInstructions(p.agentsMd, agentsMd));
     // Claude Code stays installed: give CLAUDE.md its own protocol again instead of an import.
     const claudeMd = readText(p.claudeMd, null);
     if (!agents.includes('claude') && claudeMd !== null && hasBlock(claudeMd) && claudeMd.includes(CLAUDE_IMPORT_BLOCK)) {
@@ -335,6 +475,26 @@ export function inspect(project, agents) {
       Object.keys(p.antigravityWorkflows).every((n) => exists(path.join(p.antigravityWorkflowsDir, n))),
       hint,
     );
+  }
+
+  if (agents.includes('codex')) {
+    const hint = 'run `agent-memory install --agents codex`';
+    const file = safeJson(p.codexHooks);
+    check('Codex', 'AGENTS.md has the memory protocol', readText(p.agentsMd).includes(BLOCK_START), hint);
+    if (file === null) check('Codex', '.codex/hooks.json is valid JSON', false, 'fix the file by hand');
+    for (const h of CODEX_HOOKS) {
+      const groups = file?.hooks?.[h.event];
+      const ok = Array.isArray(groups) && groups.some((g) => (g.hooks ?? []).some((x) => x.command === hookCommand('codex', h.arg)));
+      check('Codex', `.codex/hooks.json ${h.event} hook`, ok, hint);
+    }
+    if (project.config.codex.disableMemories) {
+      check(
+        'Codex',
+        'Codex memories off (memories = false in .codex/config.toml)',
+        codexMemoriesState(readText(p.codexConfig)).value === false,
+        'set `memories = false` under [features] in .codex/config.toml',
+      );
+    }
   }
   return checks;
 }
